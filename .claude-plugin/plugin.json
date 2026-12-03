@@ -1,6 +1,6 @@
 {
   "name": "glance-redact",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Masks secrets in every tool result with betterleaks before Claude reads them, so config discovery never puts a key into the transcript",
   "author": {
     "name": "Josh Gowing"

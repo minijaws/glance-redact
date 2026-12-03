@@ -19,14 +19,74 @@ When inspecting configuration (containers, compose stacks, .env files, k8s), you
 
 The glance-redact plugin scans every tool result and replaces detected secrets with \`«redacted: N chars · rule»\`. Variable references and placeholders are left intact. The scanner is a backstop, not a licence to cat secrets. A redaction marker is not file content: never put one in an Edit or Write. If you need a real value, ask the user.
 
+Well-known vendor and placeholder defaults (changeme, raspberry, ubnt, admin, …) are left visible with a note, and a masked value that matches a common-password list is marked "common password". When either appears in live configuration rather than an example or template, tell the user it is a weak credential.
+
 If a secret does reach the transcript, say so plainly and recommend rotating it. Don't quote it back, write it into a file, or paste it into a command.`
 
-type Hit = { secret: string; rule: string }
+type Hit = { secret: string; rule: string; isCommon?: boolean }
+
+// Vendor, product and placeholder defaults: public knowledge, so masking them protects
+// nothing. They are left visible and named in a note, so Claude can point them out.
+// Case-sensitive: a UI label such as "Password" is not the default "password".
+const DEFAULTS = new Set([
+  'admin', 'Admin', 'ADMIN', 'administrator', 'password', 'changeme', 'change_me', 'CHANGEME',
+  'changeit', 'default', 'secret', 'root', 'toor', 'guest', 'postgres', 'mysql', 'redis', 'mongo',
+  'raspberry', 'dietpi', 'osmc', 'libreelec', 'openmediavault', 'ubnt', 'alpine', 'vagrant',
+  'ubuntu', 'pfsense', 'opnsense', 'minioadmin', 'habopen', 'calvin', 'PASSW0RD', 'tomcat',
+  's3cret', 'manager', 'cisco', '1234', '12345', '0000',
+])
+
+// Passwords people choose that sit at the top of breach lists. Still a real credential, so
+// they stay masked; the marker says they are common. Compared lowercased.
+const COMMON = new Set([
+  '123456', '1234567', '12345678', '123456789', '1234567890', '111111', '000000', '123123', '654321',
+  'password1', 'password12', 'password123', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'qwerty', 'qwerty123',
+  'qwertyuiop', '1qaz2wsx', 'zaq12wsx', 'asdfgh', 'asdfghjkl', 'letmein', 'welcome', 'welcome1',
+  'welcome123', 'iloveyou', 'monkey', 'dragon', 'sunshine', 'princess', 'football', 'baseball',
+  'superman', 'batman', 'trustno1', 'master', 'shadow', 'michael', 'abc123', 'abcd1234', 'hunter2',
+  'starwars', 'admin123', 'admin1234', 'root123', 'test123', 'changeme123', 'secret123', 'default123',
+])
+const COMMON_SHAPES = [
+  /^(?:spring|summer|autumn|fall|winter)\d{2,4}[!@#$]?$/i,
+  /^(?:password|welcome|letmein|admin|changeme|qwerty)\d{1,4}[!@#$]{0,2}$/i,
+]
+const bare = (s: string) => s.replace(/^["'`]+|["'`]+$/g, '')
+const isDefault = (s: string) => DEFAULTS.has(bare(s))
+const isCommon = (s: string) => COMMON.has(bare(s).toLowerCase()) || COMMON_SHAPES.some(re => re.test(bare(s)))
+
+// Secret-ish keys holding a default, including ones too short for the scanner (`ubnt`, `1234`).
+const DEFAULT_ASSIGN =
+  /\b([A-Za-z0-9_.-]*(?:password|passwd|pass|pwd|secret|credentials?|token)[A-Za-z0-9_.-]*)["'`]?[ \t]*[:=][ \t]*["'`]?([^\s"'`,;)}]+)/gi
+const NOT_A_PASSWORD_KEY = /(?:by|low|high|band|all|com)pass$/i
+
+function findDefaults(text: string): string[] {
+  const found = new Set<string>()
+  for (const m of text.matchAll(DEFAULT_ASSIGN)) {
+    if (found.size >= 5) break
+    const [, key = "", value = ""] = m
+    if (!NOT_A_PASSWORD_KEY.test(key) && isDefault(value)) found.add(`${key} = ${value}`)
+  }
+  return [...found]
+}
+
+function defaultsNote(found: readonly string[]): string {
+  return `Well-known default or placeholder password(s) left visible: ${found.join('; ')}. ` +
+    `If this is live configuration rather than an example or template, point it out to the user as a risk.`
+}
+
+function stringsOf(v: unknown): string[] {
+  if (typeof v === 'string') return [v]
+  if (Array.isArray(v)) return v.flatMap(stringsOf)
+  if (v && typeof v === 'object') return Object.values(v).flatMap(stringsOf)
+  return []
+}
 
 function replaceDeep(v: unknown, hits: readonly Hit[]): unknown {
   if (typeof v === 'string') {
     let s = v
-    for (const h of hits) s = s.split(h.secret).join(`«redacted: ${h.secret.length} chars · ${h.rule}»`)
+    for (const h of hits) {
+      s = s.split(h.secret).join(`«redacted: ${h.secret.length} chars · ${h.rule}${h.isCommon ? ' · common password' : ''}»`)
+    }
     return s
   }
   if (Array.isArray(v)) return v.map(x => replaceDeep(x, hits))
@@ -124,25 +184,38 @@ export const register: Register = (on, options) => {
 
     const ran = await next(e)
     if (paused || ran.deny !== undefined || SKIP_TOOLS.has(e.tool)) return ran
-    const text = ran.text ?? (typeof ran.result === 'string' ? ran.result : JSON.stringify(ran.result ?? ''))
+    // Scan the strings themselves: JSON.stringify would escape newlines, so a value would run
+    // past its line and no longer match the result it has to be masked in.
+    const text = ran.text ?? stringsOf(ran.result).join('\n')
     if (!text || text.length < MIN_CHARS) return ran
 
-    const hits = text.length > MAX_CHARS ? null : await scan($, bin, text)
-    if (hits === null) {
+    const scanned = text.length > MAX_CHARS ? null : await scan($, bin, text)
+    if (scanned === null) {
       const why = lastError ?? 'output over 2 MB'
       if (withholdOnError) return { deny: `${$.plugin.name}: the secret scanner could not check this result (${why}), so it was withheld.` }
       $.ui.toast(`${$.plugin.name}: scan skipped (${why.slice(0, 60)})`)
       return { ...ran, context: [...(ran.context ?? []), `This result was NOT scanned for secrets (${why}). Treat it with care.`] }
     }
-    if (hits.length === 0) return ran
+
+    // Defaults stay visible (and get a note); common passwords stay masked with a label.
+    const defaults = findDefaults(text)
+    const hits = scanned
+      .filter(h => !isDefault(h.secret))
+      .map(h => (isCommon(h.secret) ? { ...h, isCommon: true } : h))
+    const notes = defaults.length ? [defaultsNote(defaults)] : []
+    if (hits.length === 0) {
+      return notes.length ? { ...ran, context: [...(ran.context ?? []), ...notes] } : ran
+    }
 
     if (e.tool === 'Read' && path) maskedPaths.add(path)
     calls += 1
     total += hits.length
     showStatus($)
     const rules = [...new Set(hits.map(h => h.rule))].join(', ')
+    const common = hits.filter(h => h.isCommon).length
     const note = `${hits.length} secret value(s) (${rules}) were masked in this result as «redacted: …». ` +
-      `They exist but are hidden. Don't copy markers into files; ask the user if you need a real value.`
+      `They exist but are hidden. Don't copy markers into files; ask the user if you need a real value.` +
+      (common ? ` ${common} of them match a common-password list (marked "common password"): worth flagging to the user as weak.` : '')
 
     if (ran.isError) {
       return { deny: replaceDeep(ran.text ?? String(ran.result ?? ''), hits) as string }
@@ -154,7 +227,7 @@ export const register: Register = (on, options) => {
     if (hits.some(h => after.includes(h.secret) || after.includes(JSON.stringify(h.secret).slice(1, -1)))) {
       return { deny: `${$.plugin.name}: a secret could not be masked in this result, so it was withheld. ${note}` }
     }
-    return { result, context: [...(ran.context ?? []), note] } as typeof ran
+    return { result, context: [...(ran.context ?? []), note, ...notes] } as typeof ran
   }).catch(($, e, next) =>
     // The redactor itself failed: before the tool ran, let it run unscanned;
     // after, withhold the result rather than hand over something unchecked.

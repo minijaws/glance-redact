@@ -7,8 +7,12 @@ const TOKEN = 'ghp_' + 'Qz7mK2pX9vB4'.repeat(3)
 // Stands in for betterleaks: reports each ghp_ token in stdin as betterleaks would.
 function fakeScanner(on: Parameters<TestBody>[1]) {
   on('process.run', (_, e) => {
-    const found = [...String(e.init?.stdin ?? '').matchAll(/ghp_[A-Za-z0-9]{36}/g)]
-      .map(m => ({ Secret: m[0], RuleID: 'github-pat' }))
+    const input = String(e.init?.stdin ?? '')
+    const found = [
+      ...[...input.matchAll(/ghp_[A-Za-z0-9]{36}/g)].map(m => ({ Secret: m[0], RuleID: 'github-pat' })),
+      // as env-assignment-secret does: PASSWORD=<6+ chars>
+      ...[...input.matchAll(/PASSWORD=(\S{6,})/g)].map(m => ({ Secret: m[1], RuleID: 'env-assignment-secret' })),
+    ]
     return { value: { exitCode: found.length ? 1 : 0, stdout: JSON.stringify(found), stderr: "", isStdoutTruncated: false, isStderrTruncated: false } }
   })
 }
@@ -74,4 +78,38 @@ test('a failed scan withholds the result when set to', { options: { on_scanner_e
   }))
   const r = await $.tool.call({ tool: 'Bash', command: 'env' })
   expect(JSON.stringify(r).includes('some output here')).toBe(false)
+})
+
+const bash = (stdout: string) => () => ({ result: { stdout, stderr: '', interrupted: false } })
+
+test('a vendor default stays visible and is named in a note', async ($, on) => {
+  fakeScanner(on)
+  on('tool.call', { tool: 'Bash' }, bash('PI_PASSWORD=raspberry\nHOST=pi.local\n'))
+  const r = await $.tool.call({ tool: 'Bash', command: 'cat .env' })
+  const seen = JSON.stringify(r)
+  expect(seen.includes('PI_PASSWORD=raspberry')).toBe(true)
+  expect(seen.includes('Well-known default')).toBe(true)
+})
+
+test('a default too short for the scanner still gets a note', async ($, on) => {
+  fakeScanner(on)
+  on('tool.call', { tool: 'Bash' }, bash('unifi:\n  password: ubnt\n  host: 10.0.0.2\n'))
+  const r = await $.tool.call({ tool: 'Bash', command: 'cat unifi.yaml' })
+  expect(JSON.stringify(r).includes('password = ubnt')).toBe(true)
+})
+
+test('a common password stays masked and is labelled', async ($, on) => {
+  fakeScanner(on)
+  on('tool.call', { tool: 'Bash' }, bash('DB_PASSWORD=Welcome1\n'))
+  const r = await $.tool.call({ tool: 'Bash', command: 'cat .env' })
+  const seen = JSON.stringify(r)
+  expect(seen.includes('Welcome1')).toBe(false)
+  expect(seen.includes('common password')).toBe(true)
+})
+
+test('a UI label is not mistaken for the default "password"', async ($, on) => {
+  fakeScanner(on)
+  on('tool.call', { tool: 'Bash' }, bash('{"password": "Password", "username": "Username"}\n'))
+  const r = await $.tool.call({ tool: 'Bash', command: 'cat strings.json' })
+  expect(JSON.stringify(r).includes('Well-known default')).toBe(false)
 })
