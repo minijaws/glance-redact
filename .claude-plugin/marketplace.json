@@ -1,0 +1,13 @@
+{
+  "name": "glance-redact",
+  "owner": {
+    "name": "Josh Gowing"
+  },
+  "plugins": [
+    {
+      "name": "glance-redact",
+      "source": "./"
+    }
+  ],
+  "description": "Secret redaction for Claude Code tool results"
+}

@@ -1,0 +1,34 @@
+{
+  "name": "glance-redact",
+  "version": "1.0.0",
+  "description": "Masks secrets in every tool result with betterleaks before Claude reads them, so config discovery never puts a key into the transcript",
+  "author": {
+    "name": "Josh Gowing"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/minijaws/glance-redact",
+  "userConfig": {
+    "betterleaks_path": {
+      "type": "string",
+      "title": "betterleaks executable",
+      "description": "Name on PATH, or absolute path, of the betterleaks binary",
+      "default": "betterleaks"
+    },
+    "on_scanner_error": {
+      "type": "string",
+      "title": "When the scanner fails",
+      "description": "pass: let the result through with a warning to Claude. withhold: hide the result from Claude.",
+      "options": [
+        "pass",
+        "withhold"
+      ],
+      "default": "pass"
+    },
+    "guidance": {
+      "type": "boolean",
+      "title": "Key-only discovery guidance",
+      "description": "Add a short system prompt section telling Claude to inspect config by key name, not value",
+      "default": true
+    }
+  }
+}

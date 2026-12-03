@@ -1,0 +1,44 @@
+title = "claude-discovery-redaction"
+
+[extend]
+useDefault = true
+
+# Suppress placeholders and variable references across ALL rules, including
+# betterleaks' stock generic-password rule.
+[[allowlists]]
+description = "placeholders, variable references, and obvious non-secrets"
+regexTarget = "secret"
+regexes = [
+  '''^\$\{[^}]*\}$''',
+  '''^\{[^}]*\}$''',
+  '''^\$[A-Za-z_][A-Za-z0-9_]*$''',
+  '''(?i)^["\']?(changeme|change_me|password|passwd|secret|token|example|placeholder|dummy|sample|test|none|null|undefined|true|false|localhost|debug|info|postgres|admin|root|user)["\']?$''',
+  '''(?i)^(your[-_]?(key|token|secret|password)|x{4,}|<[^>]+>|\.{3,})$''',
+]
+
+[[rules]]
+id = "env-assignment-secret"
+description = "Secret-ish key assigned a literal value in env/compose/k8s output"
+regex = '''(?i)\b([a-z0-9_]*(?:password|passwd|secret|token|apikey|api_key|access_key|private_key|credential|credentials|auth))\s*[:=]\s*["']?([^\s"'#]{6,})["']?'''
+secretGroup = 2
+keywords = ["password","passwd","secret","token","apikey","api_key","access_key","private_key","credential","auth"]
+
+[[rules]]
+id = "credential-uri"
+description = "Password embedded in a connection URI"
+regex = '''[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]+:([^\s:/@"']{3,})@'''
+secretGroup = 1
+keywords = ["://"]
+
+[[rules]]
+id = "password-hash"
+description = "bcrypt / argon2 / sha-crypt password hash"
+regex = '''\$(?:2[aby]|argon2id|argon2i|argon2d|5|6)\$[^\s"']{10,}'''
+keywords = ["$2a$", "$2b$", "$2y$", "$argon2", "$5$", "$6$"]
+
+[[rules]]
+id = "space-delimited-secret"
+description = "Secret directive with a space-delimited value (Caddyfile/nginx/ini style)"
+regex = '''(?im)^[ \t]*(?:api_key|apikey|password|passwd|secret|token|auth_key|access_key|private_key|bearer)[ \t]+["']?([^\s"']{8,})["']?[ \t]*$'''
+secretGroup = 1
+keywords = ["api_key", "apikey", "password", "passwd", "secret", "token", "auth_key", "access_key", "private_key", "bearer"]
